@@ -1,0 +1,120 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notifications
+  namespace: hedera-transaction-tool
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notifications
+  template:
+    metadata:
+      labels:
+        app: notifications
+    spec:
+      containers:
+        - name: notifications
+          image: gcr.io/transaction-tool-dev/notifications
+          env:
+            - name: HTTP_PORT
+              value: '3020'
+            - name: AUTH_HOST
+              value: 'auth'
+            - name: AUTH_PORT
+              value: '3001'
+            - name: RABBITMQ_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-secret
+                  key: RABBITMQ_USERNAME
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-secret
+                  key: RABBITMQ_PASSWORD
+            - name: RABBITMQ_URI
+              value: 'amqp://$(RABBITMQ_USERNAME):$(RABBITMQ_PASSWORD)@rabbitmq:5672'
+            - name: EMAIL_API_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: email-api-secret
+                  key: host
+            - name: EMAIL_API_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: email-api-secret
+                  key: port
+            - name: EMAIL_API_SECURE
+              valueFrom:
+                secretKeyRef:
+                  name: email-api-secret
+                  key: secure
+            - name: EMAIL_API_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: email-api-secret
+                  key: username
+                  optional: true
+            - name: EMAIL_API_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: email-api-secret
+                  key: password
+                  optional: true
+            - name: SENDER_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: email-api-secret
+                  key: sender-email
+            - name: REDIS_URL
+              value: 'redis://redis-master:6379'
+            - name: POSTGRES_HOST
+              value: 'postgres-service'
+            - name: POSTGRES_PORT
+              value: '5432'
+            - name: POSTGRES_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: database
+            - name: POSTGRES_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: password
+            - name: POSTGRES_SYNCHRONIZE
+              value: 'false'
+            - name: MINIMUM_SUPPORTED_FRONTEND_VERSION
+              value: '0.23.0'
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notifications
+  namespace: hedera-transaction-tool
+#  annotations:
+#    cloud.google.com/backend-config: '{"default": "ws-backendconfig"}'
+spec:
+  ports:
+    - name: 'http'
+      port: 3020
+      protocol: TCP
+      targetPort: 3020
+  selector:
+    app: notifications
+  type: NodePort
+---
+#apiVersion: cloud.google.com/v1
+#kind: BackendConfig
+#metadata:
+#  name: ws-backendconfig
+#  namespace: hedera-transaction-tool
+#spec:
+#  timeoutSec: 3600

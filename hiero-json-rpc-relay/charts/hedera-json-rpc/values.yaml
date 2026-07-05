@@ -1,0 +1,32 @@
+# Default values for hedera-json-rpc.
+# This is a YAML-formatted file.
+# Declare variables to be passed into your templates.
+
+global:
+  hostname: ''
+  namespaceOverride: ''
+
+labels: {}
+
+nameOverride: json-rpc
+
+relay:
+  enabled: true
+
+ws:
+  enabled: false
+
+redis:
+  enabled: false
+  # Redis Helm chart configuration
+  # See https://github.com/bitnami/charts/tree/main/bitnami/redis for full options
+  # For external Redis cluster or custom DNS configuration, see https://github.com/bitnami/charts/tree/main/bitnami/redis#bootstrapping-with-an-external-cluster
+  architecture: standalone
+  auth:
+    enabled: false
+  master:
+    persistence:
+      enabled: true
+      size: 8Gi
+  replica:
+    replicaCount: 0

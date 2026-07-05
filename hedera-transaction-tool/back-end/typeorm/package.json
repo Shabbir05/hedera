@@ -1,0 +1,26 @@
+{
+  "name": "typeorm",
+  "version": "0.34.0-SNAPSHOT",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "migration:run": "typeorm migration:run --dataSource ../dist/typeorm/data-source.js",
+    "migration:revert": "typeorm migration:revert --dataSource ../dist/typeorm/data-source.js",
+    "test": "jest --config ./jest.config.ts",
+    "test:cov": "jest --config ./jest.config.ts --coverage",
+    "test:watch": "jest --config ./jest.config.ts --watch",
+    "test:watch:cov": "jest --config ./jest.config.ts --watch --coverage"
+  },
+  "dependencies": {
+    "pg": "catalog:",
+    "reflect-metadata": "catalog:",
+    "typeorm": "catalog:"
+  },
+  "devDependencies": {
+    "@types/jest": "catalog:",
+    "jest": "catalog:",
+    "ts-jest": "catalog:",
+    "ts-node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

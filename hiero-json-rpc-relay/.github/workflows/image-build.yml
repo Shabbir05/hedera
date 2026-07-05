@@ -1,0 +1,103 @@
+name: Build Image Test
+
+on:
+  pull_request:
+    branches: [main, release/**]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: hiero-smart-contracts-linux-medium
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Set up Docker Qemu
+        uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
+
+      - name: Set up Docker Buildx
+        uses: step-security/setup-buildx-action@f931205d68723ad9589fd2a7e2ece238bf9de341 # v4.0.0
+        with:
+          version: v0.32.1
+          driver-opts: network=host,image=ghcr.io/hashgraph/runner-images/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["https://hub.mirror.docker.lat.ope.eng.hashgraph.io"]
+
+      - name: Build image
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: relay:latest
+
+      - name: Prepare .env file
+        run: |
+          cat <<EOF > .env
+          CHAIN_ID=0x12a
+          HEDERA_NETWORK={"127.0.0.1:50211":"0.0.3"}
+          MIRROR_NODE_URL=http://127.0.0.1:5551
+          READ_ONLY=true
+          REDIS_ENABLED=false
+          OPERATOR_BALANCE_STARTUP_MAX_ATTEMPTS=0
+          MIRROR_NODE_STARTUP_MAX_ATTEMPTS=0
+          EOF
+
+      - name: Start HTTP relay server
+        run: |
+          docker run --env-file .env -d -p 7546:7546 --name relay relay:latest
+
+      - name: Test HTTP relay liveness
+        run: |
+          echo "Waiting for HTTP relay..."
+          for i in {1..10}; do
+            response=$(curl -s http://localhost:7546/health/liveness || true)
+            if [ "$response" = "OK" ]; then
+              echo "HTTP relay is healthy."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "HTTP relay failed liveness check: $response"
+          docker logs relay
+          exit 1
+
+      - name: Stop HTTP relay
+        if: always()
+        run: docker rm -f relay
+
+      - name: Start WebSocket relay server
+        run: |
+          docker run --env-file .env \
+            -e RPC_HTTP_ENABLED=false -e RPC_WS_ENABLED=true -e HEALTHCHECK_PORT=8547 \
+            -d -p 8546:8546 -p 8547:8547 --name relay-ws relay:latest
+
+      - name: Test WebSocket relay liveness
+        run: |
+          echo "Waiting for WebSocket relay..."
+          for i in {1..10}; do
+            response=$(curl -s http://localhost:8547/health/liveness || true)
+            if [ "$response" = "OK" ]; then
+              echo "WebSocket relay is healthy."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "WebSocket relay failed liveness check: $response"
+          docker logs relay-ws
+          exit 1
+
+      - name: Stop WebSocket relay
+        if: always()
+        run: docker rm -f relay-ws

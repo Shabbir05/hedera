@@ -1,0 +1,67 @@
+appId: com.hiero.transactiontool.app
+productName: Hedera Transaction Tool
+artifactName: ${name}-${version}-${os}-${arch}.${ext}
+protocols:
+  name: Hedera Transaction Tool
+  schemes:
+    - hedera-transaction-tool
+directories:
+  buildResources: build
+  output: 'release'
+files:
+  - 'dist/**'
+  - 'dist-electron/**'
+  - 'package.json'
+  - '!**/test/**'
+  - '!**/tests/**'
+  - '!**/*.evts'
+  - '!**/*.map'
+  - '!**/*.d.ts'
+  - '!**/node_modules/**/{README,CHANGELOG,CONTRIBUTING,LICENSE}*'
+  - '!**/node_modules/**/.{eslintrc,prettierrc,editorconfig,npmignore}'
+asarUnpack:
+  - '**/*.node'
+extraResources:
+  - from: src/generated/prisma
+    to: src/generated/prisma
+  - prisma/schema.prisma
+  - prisma/migrations/**
+win:
+  executableName: ${productName}
+nsis:
+  shortcutName: ${productName}
+  uninstallDisplayName: ${productName}
+  createDesktopShortcut: always
+mac:
+  # Build + sign only. Notarizing + stapling is a separate step.
+  notarize: false
+  target:
+    - target: 'default'
+      arch:
+        - x64
+        - arm64
+        - universal
+    - target: 'pkg'
+      arch:
+        - x64
+        - arm64
+        - universal
+  mergeASARs: false
+  x64ArchFiles: '**/*.node'
+linux:
+  target:
+    - snap
+pkg:
+  # overwrite the app without strictly requiring the same identifier
+  hasStrictIdentifier: false
+  # force the app to be installed in /Applications, not overwriting in any other location
+  isRelocatable: false
+  scripts: pkg-scripts
+  mustClose:
+    - com.hiero.transactiontool.app
+publish:
+  provider: github
+  # Explicitly set repository owner and name for GitHub Releases
+  # This ensures electron-builder knows where to publish releases
+  owner: hashgraph
+  repo: hedera-transaction-tool

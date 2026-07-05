@@ -1,0 +1,71 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-deployment
+  labels:
+    name: postgres-deployment
+    app: htx-back-end
+spec:
+  selector:
+    matchLabels:
+      name: postgres
+      app: htx-back-end
+  replicas: 1
+  template:
+    metadata:
+      name: postgres
+      labels:
+        name: postgres
+        app: htx-back-end
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:latest
+          args: ['-c', 'max_connections=100']
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              value: postgres
+            - name: POSTGRES_DB
+              value: postgres
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - mountPath: '/var/lib/postgresql'
+              name: postgredb
+      volumes:
+        - name: postgredb
+          persistentVolumeClaim:
+            claimName: postgres-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-service
+  labels:
+    name: postgres-service
+    app: htx-back-end
+spec:
+  type: ClusterIP
+  selector:
+    name: postgres
+    app: htx-back-end
+  ports:
+    - protocol: TCP
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-pvc
+  labels:
+    name: postgres-pvc
+    app: htx-back-end
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi

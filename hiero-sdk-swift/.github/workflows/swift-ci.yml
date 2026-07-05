@@ -1,0 +1,128 @@
+name: Swift CI
+on:
+  pull_request:
+  push:
+    branches: ['main']
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    name: Format (lint)
+    runs-on: hiero-client-sdk-linux-large
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a5ad31d6a139d249332a2605b85202e8c0b78450 # v2.19.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout Code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install system deps for Swift
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            git curl unzip xz-utils ca-certificates pkg-config \
+            clang libicu-dev libxml2-dev libsqlite3-dev zlib1g-dev \
+            libcurl4-openssl-dev libssl-dev
+
+      - name: Setup Swift (toolchain)
+        uses: SwiftyLab/setup-swift@38f54a76b70d989321de9dc7c840618c08cf56e9 # v1.14.0
+        with:
+          swift-version: '6.0'
+
+      - name: Build swift-format
+        run: |
+          set -euxo pipefail
+          git clone --depth=1 --branch 600.0.0 https://github.com/apple/swift-format.git .swift-format-src
+          pushd .swift-format-src
+          swift build -c release
+          echo "$PWD/.build/release" >> $GITHUB_PATH
+          popd
+          swift-format --version || true
+
+      - name: Format (lint)
+        run: |
+          swift-format lint --strict --configuration .swift-format.json --recursive --parallel Sources/ Tests/ Examples/ Package.swift
+
+  test:
+    name: Build and Test SDK
+    strategy:
+      matrix:
+        swift: ["5.9", "5.10", "6.0", "6.1", "6.2"]
+    runs-on: hiero-client-sdk-linux-large
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a5ad31d6a139d249332a2605b85202e8c0b78450
+        with:
+          egress-policy: audit
+
+      - name: Setup Swift
+        uses: SwiftyLab/setup-swift@38f54a76b70d989321de9dc7c840618c08cf56e9 # v1.14.0
+        with:
+          swift-version: ${{ matrix.swift }}
+
+      - name: Checkout Code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Cache SPM build dir
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        with:
+          path: .build
+          key: ${{ runner.os }}-${{ matrix.swift }}-spm-${{ github.job }}-${{ hashFiles('**/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.swift }}-spm-
+
+      - name: Install system dependencies for Swift/gRPC
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            git curl jq coreutils ca-certificates \
+            clang libicu-dev libxml2-dev libsqlite3-dev zlib1g-dev \
+            libcurl4-openssl-dev libssl-dev pkg-config \
+            protobuf-compiler
+
+      - name: Verify Swift installation
+        run: |
+          swift --version
+          which swift
+          swift package --version
+
+      - name: Build SDK and TCK
+        run: |
+          swift build
+
+      - name: Run unit tests (HieroUnitTests)
+        env:
+          HIERO_PROFILE: ciUnit
+        run: swift test --filter HieroUnitTests
+
+      - name: Prepare Hiero Solo
+        id: solo
+        uses: hiero-ledger/hiero-solo-action@328bc84c3b00a990a151418144fd682a4eb76ea6 # v0.19.0
+        with:
+          soloVersion: v0.65.0
+          installMirrorNode: true
+          mirrorNodeVersion: v0.153.0
+          hieroVersion: v0.73.0
+          dualMode: true
+      
+      - name: Run integration tests (HieroIntegrationTests)
+        env:
+          HIERO_PROFILE: ciIntegration
+          HIERO_OPERATOR_ID: ${{ steps.solo.outputs.accountId }}
+          HIERO_OPERATOR_KEY: ${{ steps.solo.outputs.privateKey }}
+          HIERO_ENVIRONMENT_TYPE: custom
+          HIERO_CONSENSUS_NODES: 127.0.0.1:50211,127.0.0.1:51211
+          HIERO_CONSENSUS_NODE_ACCOUNT_IDS: 0.0.3,0.0.4
+          HIERO_MIRROR_NODES: 127.0.0.1:5600
+        run: swift test --filter HieroIntegrationTests

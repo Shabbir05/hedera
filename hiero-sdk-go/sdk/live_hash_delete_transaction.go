@@ -1,0 +1,131 @@
+package hiero
+
+// SPDX-License-Identifier: Apache-2.0
+
+import (
+	"errors"
+
+	"github.com/hiero-ledger/hiero-sdk-go/v2/proto/services"
+)
+
+// Deprecated: Do not use.
+// LiveHashDeleteTransaction At consensus, deletes a livehash associated to the given account. The transaction must be signed
+// by either the key of the owning account, or at least one of the keys associated to the livehash.
+type LiveHashDeleteTransaction struct {
+	*Transaction[*LiveHashDeleteTransaction]
+	accountID *AccountID
+	hash      []byte
+}
+
+// Deprecated: Do not use.
+// NewLiveHashDeleteTransaction creates LiveHashDeleteTransaction which at consensus, deletes a livehash associated to the given account.
+// The transaction must be signed by either the key of the owning account, or at least one of the keys associated to the livehash.
+// This transaction is obsolete, not supported, and SHALL fail with a
+// pre-check result of `NOT_SUPPORTED`.`
+func NewLiveHashDeleteTransaction() *LiveHashDeleteTransaction {
+	tx := &LiveHashDeleteTransaction{}
+	tx.Transaction = _NewTransaction(tx)
+
+	return tx
+}
+
+// nolint
+func _LiveHashDeleteTransactionFromProtobuf(tx Transaction[*LiveHashDeleteTransaction], pb *services.TransactionBody) LiveHashDeleteTransaction {
+	liveHashDeleteTransaction := LiveHashDeleteTransaction{
+		accountID: _AccountIDFromProtobuf(pb.GetCryptoDeleteLiveHash().GetAccountOfLiveHash()),
+		hash:      pb.GetCryptoDeleteLiveHash().LiveHashToDelete,
+	}
+
+	tx.childTransaction = &liveHashDeleteTransaction
+	liveHashDeleteTransaction.Transaction = &tx
+	return liveHashDeleteTransaction
+}
+
+// SetHash Set the SHA-384 livehash to delete from the account
+func (tx *LiveHashDeleteTransaction) SetHash(hash []byte) *LiveHashDeleteTransaction {
+	tx._RequireNotFrozen()
+	tx.hash = hash
+	return tx
+}
+
+// GetHash returns the SHA-384 livehash to delete from the account
+func (tx *LiveHashDeleteTransaction) GetHash() []byte {
+	return tx.hash
+}
+
+// SetAccountID Sets the account owning the livehash
+func (tx *LiveHashDeleteTransaction) SetAccountID(accountID AccountID) *LiveHashDeleteTransaction {
+	tx._RequireNotFrozen()
+	tx.accountID = &accountID
+	return tx
+}
+
+// GetAccountID returns the account owning the livehash
+func (tx *LiveHashDeleteTransaction) GetAccountID() AccountID {
+	if tx.accountID == nil {
+		return AccountID{}
+	}
+
+	return *tx.accountID
+}
+
+// ----------- Overridden functions ----------------
+
+func (tx LiveHashDeleteTransaction) getName() string {
+	return "LiveHashDeleteTransaction"
+}
+
+func (tx LiveHashDeleteTransaction) validateNetworkOnIDs(client *Client) error {
+	if client == nil || !client.autoValidateChecksums {
+		return nil
+	}
+
+	if tx.accountID != nil {
+		if err := tx.accountID.ValidateChecksum(client); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (tx LiveHashDeleteTransaction) build() *services.TransactionBody {
+	body := tx.buildTransactionBody()
+	body.Data = &services.TransactionBody_CryptoDeleteLiveHash{
+		CryptoDeleteLiveHash: tx.buildProtoBody(),
+	}
+
+	return body
+}
+
+func (tx LiveHashDeleteTransaction) buildScheduled() (*services.SchedulableTransactionBody, error) {
+	return nil, errors.New("cannot schedule `LiveHashDeleteTransaction`")
+}
+
+func (tx LiveHashDeleteTransaction) buildProtoBody() *services.CryptoDeleteLiveHashTransactionBody {
+	body := &services.CryptoDeleteLiveHashTransactionBody{}
+
+	if tx.accountID != nil {
+		body.AccountOfLiveHash = tx.accountID._ToProtobuf()
+	}
+
+	if tx.hash != nil {
+		body.LiveHashToDelete = tx.hash
+	}
+
+	return body
+}
+
+func (tx LiveHashDeleteTransaction) getMethod(channel *_Channel) _Method {
+	return _Method{
+		transaction: channel._GetCrypto().DeleteLiveHash, // nolint
+	}
+}
+
+func (tx LiveHashDeleteTransaction) constructScheduleProtobuf() (*services.SchedulableTransactionBody, error) {
+	return tx.buildScheduled()
+}
+
+func (tx LiveHashDeleteTransaction) getBaseTransaction() *Transaction[TransactionInterface] {
+	return castFromConcreteToBaseTransaction(tx.Transaction, &tx)
+}

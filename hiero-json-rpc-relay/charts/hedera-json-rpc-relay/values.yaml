@@ -1,0 +1,327 @@
+# Default values for json-rpc-relay.
+affinity: {}
+
+autoscaling:
+  enabled: false
+  # When unset, minReplicas defaults to .Values.replicaCount
+  # minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 80
+  targetMemoryUtilizationPercentage: 80
+  # Load balancer RPS-based autoscaling. Uses an External metric exposed by a
+  # metrics adapter (e.g. Prometheus Adapter, Stackdriver, CloudWatch). The HPA
+  # scales up when the total observed RPS exceeds targetUtilizationPercentage
+  # of totalRPS. For cloud-provider native signals (e.g. GCP GCLB capacity
+  # utilization) prefer `autoscaling.extraMetrics` below.
+  loadBalancerRPS:
+    enabled: false
+    # Total target RPS capacity for the load balancer fronting this service
+    totalRPS: 1000
+    # Scale up when current total RPS exceeds this percentage of totalRPS
+    targetUtilizationPercentage: 80
+    # Name of the external metric exposed by the metrics adapter
+    metricName: loadbalancer_requests_per_second
+    # Optional matchLabels selector to identify the metric series
+    metricSelector: {}
+  # Arbitrary additional HPA metric entries appended verbatim to spec.metrics.
+  # Use this for cloud-provider native metrics that don't map cleanly to the
+  # generic loadBalancerRPS block. Example (GCP GCLB capacity utilization):
+  #   extraMetrics:
+  #     - type: External
+  #       external:
+  #         metric:
+  #           name: "autoscaling.googleapis.com|gclb-capacity-utilization"
+  #           selector:
+  #             matchLabels:
+  #               resource.labels.backend_target_name: "<backend-service-name>"
+  #         target:
+  #           type: AverageValue
+  #           averageValue: "0.8"   # scale at 80% of maxRatePerEndpoint
+  extraMetrics: []
+
+# Name of a pre-existing Kubernetes Secret containing operator credentials.
+# When set, the secret is mounted via envFrom.secretRef and must contain keys OPERATOR_ID_MAIN and OPERATOR_KEY_MAIN.
+# Required when READ_ONLY is false (default); the relay enforces this at startup.
+# Create the secret externally before installing: kubectl create secret generic <name> --from-literal=OPERATOR_ID_MAIN=... --from-literal=OPERATOR_KEY_MAIN=...
+existingSecret: ''
+
+# For full reference and defaults see .env.http.example
+config:
+  # Transport Selection
+  RPC_HTTP_ENABLED: true
+  RPC_WS_ENABLED: false
+
+  # Network Configuration
+  CHAIN_ID: ''
+  HEDERA_NETWORK: ''
+  MIRROR_NODE_URL: ''
+
+  # OPERATOR_KEY_FORMAT:
+
+  # ========== NETWORK & CONNECTION SETTINGS ==========
+  SERVER_PORT: 7546
+  # SERVER_HOST:
+  # SERVER_REQUEST_TIMEOUT_MS:
+  # CLIENT_TRANSPORT_SECURITY:
+
+  # ========== ETHEREUM API CONFIGURATION ==========
+  # DEBUG_API_ENABLED:
+  # TXPOOL_API_ENABLED:
+  # FILTER_API_ENABLED:
+  # SUBSCRIPTIONS_ENABLED:
+
+  # ========== BATCH REQUESTS ==========
+  # BATCH_REQUESTS_ENABLED:
+  # BATCH_REQUESTS_MAX_SIZE:
+  # REQUEST_ID_IS_OPTIONAL:
+  # INPUT_SIZE_LIMIT:
+  # WS_INPUT_SIZE_LIMIT:
+
+  # ========== ETH CALL CONFIGURATION ==========
+  # CONTRACT_CALL_GAS_LIMIT:
+  # ETH_CALL_CACHE_TTL:
+  # ETH_CALL_ACCEPTED_ERRORS:
+
+  # ========== FEE & GAS CONFIGURATION ==========
+  # GAS_PRICE_TINY_BAR_BUFFER:
+  # GAS_PRICE_PERCENTAGE_BUFFER:
+  # ETH_FEE_HISTORY_FIXED:
+  # FEE_HISTORY_MAX_RESULTS:
+  # TX_DEFAULT_GAS:
+  # MAX_TRANSACTION_FEE_THRESHOLD:
+  # MAX_GAS_ALLOWANCE_HBAR:
+
+  # ========== CACHE CONFIGURATION ==========
+  # CACHE_MAX:
+  # CACHE_TTL:
+  # ETH_BLOCK_NUMBER_CACHE_TTL_MS:
+  # ETH_GET_BALANCE_CACHE_TTL_MS:
+  # ETH_GET_GAS_PRICE_CACHE_TTL_MS:
+  # ETH_GET_TRANSACTION_COUNT_CACHE_TTL:
+
+  # ========== RATE LIMITING ==========
+  # RATE_LIMIT_DISABLED:
+  # DEFAULT_RATE_LIMIT:
+  # TIER_1_RATE_LIMIT:
+  # TIER_2_RATE_LIMIT:
+  # TIER_3_RATE_LIMIT:
+  # LIMIT_DURATION:
+
+  # ========== HBAR RATE LIMITING ==========
+  # HBAR_RATE_LIMIT_TINYBAR:
+  # HBAR_RATE_LIMIT_DURATION:
+  # HBAR_RATE_LIMIT_BASIC:
+  # HBAR_RATE_LIMIT_EXTENDED:
+  # HBAR_RATE_LIMIT_PRIVILEGED:
+  # HBAR_SPENDING_PLANS_CONFIG:
+
+  # ========== MIRROR NODE CONFIGURATION ==========
+  # MIRROR_NODE_RETRIES:
+  # MIRROR_NODE_RETRY_DELAY:
+  # MIRROR_NODE_TIMEOUT:
+  # MIRROR_NODE_LIMIT_PARAM:
+  # MIRROR_NODE_URL_HEADER_X_API_KEY:
+  # MIRROR_NODE_URL_WEB3:
+  # MIRROR_NODE_AGENT_CACHEABLE_DNS:
+  # MIRROR_NODE_HTTP_KEEP_ALIVE:
+  # MIRROR_NODE_HTTP_KEEP_ALIVE_MSECS:
+  # MIRROR_NODE_HTTP_MAX_SOCKETS:
+  # MIRROR_NODE_HTTP_MAX_TOTAL_SOCKETS:
+  # MIRROR_NODE_HTTP_SOCKET_TIMEOUT:
+  # MIRROR_NODE_MAX_REDIRECTS:
+  # MIRROR_NODE_RETRY_CODES:
+  # MIRROR_NODE_CONTRACT_RESULTS_PG_MAX:
+  # MIRROR_NODE_CONTRACT_RESULTS_LOGS_PG_MAX:
+  # MIRROR_NODE_REQUEST_RETRY_COUNT:
+
+  # ========== DATA RETRIEVAL & LIMITS ==========
+  # ETH_GET_LOGS_BLOCK_RANGE_LIMIT:
+  # ETH_GET_TRANSACTION_COUNT_MAX_BLOCK_RANGE:
+  # ETH_GET_BLOCK_BY_RESULTS_BATCH_SIZE:
+  # MAX_BLOCK_RANGE:
+  # GET_RECORD_DEFAULT_TO_CONSENSUS_NODE:
+  # CONSENSUS_MAX_EXECUTION_TIME:
+  # SDK_REQUEST_TIMEOUT:
+  # SEND_RAW_TRANSACTION_SIZE_LIMIT:
+  # FILE_APPEND_CHUNK_SIZE:
+  # FILE_APPEND_MAX_CHUNKS:
+  # USE_ASYNC_TX_PROCESSING:
+  # CONTRACT_QUERY_TIMEOUT_RETRIES:
+
+  # ========== HAPI CLIENT CONFIGURATION ==========
+  # HAPI_CLIENT_TRANSACTION_RESET:
+  # HAPI_CLIENT_DURATION_RESET:
+  # HAPI_CLIENT_ERROR_RESET:
+  # HEDERA_SPECIFIC_REVERT_STATUSES:
+
+  # ========== REDIS CONFIGURATION ==========
+  REDIS_ENABLED: false
+  # REDIS_URL:
+  # REDIS_RECONNECT_DELAY_MS:
+
+  # ========== LOCK SERVICE CONFIGURATION ==========
+  # LOCK_MAX_HOLD_MS:
+  # LOCAL_LOCK_MAX_ENTRIES:
+  # LOCK_QUEUE_POLL_INTERVAL_MS:
+  # LOCK_HEARTBEAT_MISSED_COUNT:
+
+  # ========== DEVELOPMENT & TESTING ==========
+  # LOG_LEVEL: 'trace'
+
+# -- Extra environment variables from existing secrets or configmaps
+extraEnvFrom: []
+# - secretRef:
+#     name: "{{ .Release.Name }}-env"
+
+# Redis integration - these settings override any manually configured Redis settings
+# when Redis is enabled via the parent chart
+redis:
+  # When true, automatically sets REDIS_ENABLED=true and
+  # REDIS_URL=redis://<release-name>-redis-master:6379
+  autoconfig: true
+
+cronjob:
+  enabled: false
+  # Note: hoppscotch/hopp-cli does not exist as a standalone Docker image.
+  # The CLI is distributed only as an npm package (@hoppscotch/cli).
+  # We use the official node image which includes Node.js and build tools,
+  # and install the CLI at runtime via npm.
+  image:
+    pullPolicy: IfNotPresent
+    repository: node
+    tag: 22
+  # Custom hoppscotch.json in base64 encoding
+  hoppscotch: ''
+  # Custom hopp-env.json in base64 encoding
+  hoppEnv: ''
+  # Version of @hoppscotch/cli to install
+  cliVersion: '0.30.0'
+  schedule: '@daily'
+
+fullnameOverride: ''
+
+global:
+  namespaceOverride: ''
+
+image:
+  pullPolicy: IfNotPresent
+  registry: ghcr.io
+  repository: hiero-ledger/hiero-json-rpc-relay
+  # Overrides the image tag whose default is the chart appVersion.
+  tag: ''
+
+imagePullSecrets: []
+
+ingress:
+  enabled: false
+  className: ''
+  annotations: {}
+  hosts:
+    - host: chart-example.local
+      paths:
+        - path: /
+          pathType: ImplementationSpecific
+  tls: []
+
+livenessProbe:
+  failureThreshold: 5
+  httpGet:
+    path: /health/liveness
+    port: jsonrpcrelay
+  periodSeconds: 10
+  timeoutSeconds: 5
+
+nameOverride: ''
+
+nodeSelector: {}
+
+podAnnotations: {}
+
+podSecurityContext:
+  fsGroup: 1000
+  runAsGroup: 1000
+  runAsNonRoot: true
+  runAsUser: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+ports:
+  name: jsonrpcrelay
+  containerPort: 7546
+
+replicaCount: 2
+
+resources:
+  limits:
+    cpu: 1100m
+    memory: 700Mi
+  requests:
+    cpu: 1100m
+    memory: 350Mi
+
+# Enable rolling_restarts if SDK calls fail this is usually due to stale connections that get cycled on restart
+rolling_restart:
+  enabled: false
+  schedule: '@daily'
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+  readOnlyRootFilesystem: true
+
+service:
+  type: ClusterIP
+  port: 7546
+  annotations: {}
+
+serviceAccount:
+  # Specifies whether a service account should be created
+  create: true
+  # Annotations to add to the service account
+  annotations: {}
+  # The name of the service account to use.
+  # If not set and create is true, a name is generated using the fullname template
+  name: ''
+
+tolerations: []
+
+readinessProbe:
+  failureThreshold: 5
+  httpGet:
+    path: /health/readiness
+    port: jsonrpcrelay
+  timeoutSeconds: 5
+
+startupProbe:
+  failureThreshold: 20
+  httpGet:
+    path: /health/readiness
+    port: jsonrpcrelay
+  periodSeconds: 1
+  timeoutSeconds: 1
+
+test:
+  enabled: false
+  # Note: hoppscotch/hopp-cli does not exist as a standalone Docker image.
+  # The CLI is distributed only as an npm package (@hoppscotch/cli).
+  # We use the official node image which includes Node.js and build tools,
+  # and install the CLI at runtime via npm.
+  image:
+    pullPolicy: IfNotPresent
+    repository: node
+    tag: 22
+  # Custom hoppscotch.json in base64 encoding
+  hoppscotch: ''
+  # Custom hopp-env.json in base64 encoding
+  hoppEnv: ''
+  # Version of @hoppscotch/cli to install
+  cliVersion: '0.30.0'
+
+terminationGracePeriodSeconds: 60
+
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 10%
+    maxUnavailable: 25%

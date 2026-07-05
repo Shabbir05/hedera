@@ -1,0 +1,49 @@
+{
+  "extends": "@vue/tsconfig/tsconfig.dom.json",
+  "include": [
+    "src/generated/prisma",
+    "src/shared/**/*",
+    "src/renderer/env.d.ts",
+    "src/renderer/**/*",
+    "src/renderer/**/*.vue",
+    "src/preload/**/*.ts",
+
+    "src/tests/renderer/**/*",
+
+    "../shared/src/**/*.ts"
+  ],
+  "compilerOptions": {
+    "composite": true,
+    "types": ["vitest/globals"],
+    "baseUrl": ".",
+    "paths": {
+      "@renderer/*": ["src/renderer/*"],
+      "@main/*": ["src/main/*"],
+      "@shared/*": ["src/shared/*"],
+      "@prisma/client": ["src/generated/prisma/browser.ts"],
+      "long": ["node_modules/long"]
+    },
+
+    "allowUnreachableCode": false,
+    "allowUnusedLabels": false,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+
+    "exactOptionalPropertyTypes": false,
+    "noPropertyAccessFromIndexSignature": false,
+    "noUncheckedIndexedAccess": false,
+
+    "preserveSymlinks": true
+  },
+  "vueCompilerOptions": {
+    "strictVModel": true,
+    "strictCssModules": true,
+    "checkUnknownProps": false,
+    "checkUnknownEvents": true,
+    "checkUnknownDirectives": true,
+    "checkUnknownComponents": true
+  }
+}

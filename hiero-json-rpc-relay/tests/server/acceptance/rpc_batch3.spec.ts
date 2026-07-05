@@ -1,0 +1,1347 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// External resources
+import Axios from 'axios';
+import { expect, use } from 'chai';
+import chaiExclude from 'chai-exclude';
+import { type BaseContract, ethers } from 'ethers';
+
+import { ConfigService } from '../../../src/config-service/services';
+import { predefined } from '../../../src/relay';
+import { numberTo0x } from '../../../src/relay/formatters';
+import { TracerType } from '../../../src/relay/lib/constants';
+// Helper functions/constants from local resources
+import { TYPES } from '../../../src/relay/lib/validators';
+import RelayAssertions from '../../relay/assertions';
+import { overrideEnvsInMochaDescribe } from '../../relay/helpers';
+import type MirrorClient from '../clients/mirrorClient';
+import type RelayClient from '../clients/relayClient';
+import type ServicesClient from '../clients/servicesClient';
+import DeployerContractJson from '../contracts/Deployer.json';
+import EstimateGasContract from '../contracts/EstimateGasContract.json';
+import HederaTokenServiceImplJson from '../contracts/HederaTokenServiceImpl.json';
+// Contracts and JSON files from local resources
+import reverterContractJson from '../contracts/Reverter.json';
+// Assertions and constants from local resources
+import Assertions, { requestIdRegex } from '../helpers/assertions';
+import RelayCall from '../helpers/constants';
+import Helper from '../helpers/constants';
+import RelayCalls from '../helpers/constants';
+import { Utils } from '../helpers/utils';
+import { type AliasAccount } from '../types/AliasAccount';
+
+use(chaiExclude);
+
+describe('@api-batch-3 RPC Server Acceptance Tests', function () {
+  this.timeout(240 * 1000); // 240 seconds
+
+  const accounts: AliasAccount[] = [];
+
+  // @ts-ignore
+  const {
+    servicesNode,
+    mirrorNode,
+    relay,
+  }: { servicesNode: ServicesClient; mirrorNode: MirrorClient; relay: RelayClient } = global;
+
+  const CHAIN_ID = ConfigService.get('CHAIN_ID');
+  const ONE_TINYBAR = Utils.add0xPrefix(Utils.toHex(ethers.parseUnits('1', 10)));
+
+  let reverterContract: ethers.Contract;
+  let reverterEvmAddress: string;
+  const PAYABLE_METHOD_CALL_DATA = '0xd0efd7ef';
+  const PAYABLE_METHOD_ERROR_DATA =
+    '0x08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000013526576657274526561736f6e50617961626c6500000000000000000000000000';
+  const RESULT_TRUE = '0x0000000000000000000000000000000000000000000000000000000000000001';
+  const TOPICS = [
+    '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+    '0x0000000000000000000000000000000000000000000000000000000000000000',
+    '0x000000000000000000000000000000000000000000000000000000000000042d',
+  ];
+  before(async () => {
+    const initialAccount: AliasAccount = global.accounts[0];
+
+    const initialBalance = '10000000000';
+    const neededAccounts: number = 4;
+    accounts.push(
+      ...(await Utils.createMultipleAliasAccounts(mirrorNode, initialAccount, neededAccounts, initialBalance)),
+    );
+    global.accounts.push(...accounts);
+
+    reverterContract = await Utils.deployContract(
+      reverterContractJson.abi,
+      reverterContractJson.bytecode,
+      accounts[0].wallet,
+    );
+
+    reverterEvmAddress = reverterContract.target as string;
+  });
+
+  describe('Contract call reverts', async () => {
+    it('Returns revert reason in receipt for payable methods', async () => {
+      const transaction = {
+        value: ONE_TINYBAR,
+        gasLimit: numberTo0x(30000),
+        chainId: Number(CHAIN_ID),
+        to: reverterEvmAddress,
+        nonce: await relay.getAccountNonce(accounts[0].address),
+        maxFeePerGas: await relay.gasPrice(),
+        data: PAYABLE_METHOD_CALL_DATA,
+      };
+      const signedTx = await accounts[0].wallet.signTransaction(transaction);
+      const transactionHash = await relay.sendRawTransaction(signedTx);
+
+      // Wait until receipt is available in mirror node
+      await mirrorNode.get(`/contracts/results/${transactionHash}`);
+
+      const receipt = await relay.call(RelayCall.ETH_ENDPOINTS.ETH_GET_TRANSACTION_RECEIPT, [transactionHash]);
+      expect(receipt?.revertReason).to.exist;
+      expect(receipt.revertReason).to.eq(PAYABLE_METHOD_ERROR_DATA);
+    });
+  });
+
+  describe('eth_call with contract that calls precompiles', async () => {
+    const TOKEN_NAME = Utils.randomString(10);
+    const TOKEN_SYMBOL = Utils.randomString(5);
+    const INITIAL_SUPPLY = 100000;
+    const IS_TOKEN_ADDRESS_SIGNATURE = '0xbff9834f000000000000000000000000';
+
+    let htsImpl: BaseContract;
+    let tokenAddress: string;
+
+    before(async () => {
+      const htsResult = await servicesNode.createHTS({
+        tokenName: TOKEN_NAME,
+        symbol: TOKEN_SYMBOL,
+        treasuryAccountId: accounts[1].accountId.toString(),
+        initialSupply: INITIAL_SUPPLY,
+        adminPrivateKey: accounts[1].privateKey,
+      });
+
+      tokenAddress = Utils.idToEvmAddress(htsResult.receipt.tokenId!.toString());
+
+      const HederaTokenServiceImplFactory = new ethers.ContractFactory(
+        HederaTokenServiceImplJson.abi,
+        HederaTokenServiceImplJson.bytecode,
+        accounts[1].wallet,
+      );
+      htsImpl = await HederaTokenServiceImplFactory.deploy(Helper.GAS.LIMIT_15_000_000);
+    });
+
+    it('Function calling HederaTokenService.isToken(token)', async () => {
+      const callData = {
+        from: accounts[1].address,
+        to: htsImpl.target,
+        gas: numberTo0x(30000),
+        data: IS_TOKEN_ADDRESS_SIGNATURE + tokenAddress.replace('0x', ''),
+      };
+
+      const res = await Utils.ethCallWRetries(relay, callData, 'latest');
+      expect(res).to.eq(RESULT_TRUE);
+    });
+  });
+
+  describe('Filter API Test Suite', () => {
+    const nonExstingFilter = '0x111222331';
+
+    describe('Positive', async function () {
+      it('@release should be able to create a log filter', async function () {
+        const currentBlock = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_BLOCK_NUMBER, []);
+        expect(
+          RelayAssertions.validateUint(
+            await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_NEW_FILTER, [
+              {
+                fromBlock: currentBlock,
+                toBlock: 'latest',
+              },
+            ]),
+          ),
+        ).to.eq(true, 'from current block to latest');
+
+        expect(
+          RelayAssertions.validateUint(
+            await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_NEW_FILTER, [
+              {
+                fromBlock: currentBlock,
+                toBlock: 'latest',
+                address: reverterEvmAddress,
+              },
+            ]),
+          ),
+        ).to.eq(true, 'from current block to latest and specified address');
+
+        expect(
+          RelayAssertions.validateUint(
+            await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_NEW_FILTER, [
+              {
+                fromBlock: currentBlock,
+                toBlock: 'latest',
+                address: reverterEvmAddress,
+                topics: TOPICS,
+              },
+            ]),
+          ),
+        ).to.eq(true, 'with all params');
+      });
+
+      it('@release should be able to create a newBlock filter', async function () {
+        expect(RelayAssertions.validateUint(await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_NEW_BLOCK_FILTER, []))).to.eq(
+          true,
+        );
+      });
+
+      it('should be able to uninstall existing log filter', async function () {
+        const currentBlock = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_BLOCK_NUMBER, []);
+        const filterId = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_NEW_FILTER, [
+          {
+            fromBlock: currentBlock,
+            toBlock: 'latest',
+          },
+        ]);
+        const result = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_UNINSTALL_FILTER, [filterId]);
+        expect(result).to.eq(true);
+      });
+
+      it('should be able to uninstall existing newBlock filter', async function () {
+        const filterId = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_NEW_BLOCK_FILTER, []);
+        const result = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_UNINSTALL_FILTER, [filterId]);
+        expect(result).to.eq(true);
+      });
+
+      it('@release should be able to call eth_getFilterChanges for NEW_BLOCK filter', async function () {
+        const filterId = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_NEW_BLOCK_FILTER, []);
+
+        await new Promise((r) => setTimeout(r, 4000));
+        const result = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_GET_FILTER_CHANGES, [filterId]);
+        expect(result).to.exist;
+        expect(result.length).to.gt(0, 'returns the latest block hashes');
+
+        result.forEach((hash: string) => {
+          expect(RelayAssertions.validateHash(hash, 64)).to.eq(true);
+        });
+
+        await new Promise((r) => setTimeout(r, 2000));
+        const result2 = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_GET_FILTER_CHANGES, [filterId]);
+        expect(result2).to.exist;
+        expect(result2.length).to.be.greaterThanOrEqual(1);
+        expect(RelayAssertions.validateHash(result2[0], 64)).to.eq(true);
+      });
+    });
+
+    describe('Negative', async function () {
+      it('should not be able to uninstall not existing filter', async function () {
+        const result = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_UNINSTALL_FILTER, [nonExstingFilter]);
+        expect(result).to.eq(false);
+      });
+
+      it('should not be able to call eth_getFilterChanges for not existing filter', async function () {
+        await relay.callFailing(
+          RelayCall.ETH_ENDPOINTS.ETH_GET_FILTER_CHANGES,
+          [nonExstingFilter],
+          predefined.FILTER_NOT_FOUND,
+        );
+      });
+
+      it('should not support "eth_newPendingTransactionFilter"', async function () {
+        await relay.callUnsupported(RelayCalls.ETH_ENDPOINTS.ETH_NEW_PENDING_TRANSACTION_FILTER, []);
+      });
+    });
+  });
+
+  describe('Debug API Test Suite', async function () {
+    type ILegacyTransaction = {
+      to: null;
+      from: string;
+      gasPrice: number;
+      chainId: number;
+      gasLimit: string;
+      type: number;
+    };
+
+    let requestId: string;
+    let estimateGasContractAddress: { address: string };
+    let transactionTypeLegacy: ILegacyTransaction;
+    let transactionType2930: ILegacyTransaction & { accessList: never[] };
+    let reverterContract: ethers.Contract;
+    let reverterContractAddress: string;
+    let transactionType2: ILegacyTransaction & { maxFeePerGas: number; maxPriorityFeePerGas: number };
+    const defaultGasLimit = numberTo0x(3_000_000);
+    const bytecode = EstimateGasContract.bytecode;
+    const tracerConfigTrue = { onlyTopCall: true };
+    const tracerConfigFalse = { onlyTopCall: false };
+    const tracerConfigInvalid = { onlyTopCall: 'invalid' };
+    const callTracer: TracerType = TracerType.CallTracer;
+
+    before(async () => {
+      const defaultGasPrice = await relay.gasPrice();
+      requestId = Utils.generateRequestId();
+      reverterContract = await Utils.deployContract(
+        reverterContractJson.abi,
+        reverterContractJson.bytecode,
+        accounts[0].wallet,
+      );
+      reverterContractAddress = reverterContract.target as string;
+
+      const defaultTransactionFields = {
+        to: null,
+        from: accounts[0].address,
+        gasPrice: defaultGasPrice,
+        chainId: Number(CHAIN_ID),
+        gasLimit: defaultGasLimit,
+      };
+
+      transactionTypeLegacy = {
+        ...defaultTransactionFields,
+        type: 0,
+      };
+
+      transactionType2930 = {
+        ...defaultTransactionFields,
+        accessList: [],
+        type: 1,
+      };
+
+      transactionType2 = {
+        ...defaultTransactionFields,
+        type: 2,
+        maxFeePerGas: defaultGasPrice,
+        maxPriorityFeePerGas: defaultGasPrice,
+      };
+
+      //deploy estimate gas contract
+      const transaction = {
+        ...transactionTypeLegacy,
+        data: bytecode,
+        nonce: await relay.getAccountNonce(accounts[0].address),
+      };
+
+      const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+      const transactionHash = await relay.sendRawTransaction(signedTransaction);
+      await relay.pollForValidTransactionReceipt(transactionHash);
+      estimateGasContractAddress = await mirrorNode.get(`/contracts/results/${transactionHash}`);
+    });
+
+    describe('Positive scenarios', async function () {
+      const defaultResponseFields = {
+        type: 'CREATE',
+        from: '0x0000000000000000000000000000000000000948',
+        to: '0x000000000000000000000000000000000000094f',
+        value: '0x0',
+        gas: '0x2dc6c0',
+        gasUsed: '0x249f00',
+        input: '',
+        output: '',
+        calls: [],
+      };
+      const successResultCreateWithDepth = {
+        ...defaultResponseFields,
+        calls: [
+          {
+            type: 'CREATE',
+            from: '0xb3b6559bb61da201659b0c6be96ad6826ca0ad80',
+            to: '0x40d5306d1a607292ceec43965ef053224db76129',
+            gas: '0x2b7339',
+            gasUsed: '0x4b',
+            input: '0x',
+            output: '0x',
+            value: '0x0',
+          },
+        ],
+      };
+      const successResultCall = {
+        ...defaultResponseFields,
+        type: 'CALL',
+        calls: [],
+      };
+      const successResultCallWithDepth = {
+        ...successResultCall,
+        calls: [
+          {
+            type: 'STATICCALL',
+            from: '0xd2a8204468e18bb242e6dcbf1700b09e95400b3b',
+            to: '0x5c33384ca47ccc712231c3ea271d334eeafc36a3',
+            gas: '0xc350',
+            gasUsed: '0x94',
+            input: '0x38cc4831',
+            output: '0x0000000000000000000000005c33384ca47ccc712231c3ea271d334eeafc36a3',
+            value: '0x0',
+          },
+        ],
+      };
+      const failingResultCreate = {
+        ...defaultResponseFields,
+        error: 'CONTRACT_EXECUTION_EXCEPTION',
+        revertReason: 'INSUFFICIENT_STACK_ITEMS',
+        gasUsed: '0x2dc6c0',
+        calls: [],
+      };
+      const failingResultCall = {
+        ...defaultResponseFields,
+        type: 'CALL',
+        error: 'CONTRACT_REVERT_EXECUTED',
+        revertReason: 'Some revert message',
+        calls: [],
+      };
+
+      describe('Test transactions of type 0', async function () {
+        //onlyTopCall:false
+        it('should be able to debug a successful CREATE transaction of type Legacy with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionTypeLegacy,
+            chainId: Number(CHAIN_ID),
+            data: bytecode,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+          };
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          successResultCreateWithDepth.from = accounts[0].address;
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'input', 'calls', 'gas', 'gasUsed'],
+            ['from', 'to', 'input', 'output', 'gas', 'gasUsed'],
+            successResultCreateWithDepth,
+          );
+          expect(resultDebug.calls).to.have.lengthOf(1);
+        });
+
+        it('should be able to debug a successful CALL transaction of type Legacy with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionTypeLegacy,
+            from: accounts[0].address,
+            to: estimateGasContractAddress.address,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0xbbbfb986',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          successResultCallWithDepth.input = '0xbbbfb986';
+          successResultCallWithDepth.from = accounts[0].address;
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'calls', 'gasUsed'],
+            ['to', 'from', 'output', 'input', 'gasUsed'],
+            successResultCallWithDepth,
+          );
+          expect(resultDebug.calls).to.have.lengthOf(1);
+        });
+
+        it('should be able to debug a failing CREATE transaction of type Legacy with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionTypeLegacy,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            chainId: Number(CHAIN_ID),
+            from: accounts[0].address,
+            gasPrice: await relay.gasPrice(),
+            data: '0x01121212',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          failingResultCreate.from = accounts[0].address;
+          failingResultCreate.input = '0x01121212';
+
+          Assertions.validateResultDebugValues(resultDebug, ['to', 'output', 'gasUsed'], [], failingResultCreate);
+        });
+
+        it('should be able to debug a failing CALL transaction with revert reason of type Legacy with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionTypeLegacy,
+            from: accounts[0].address,
+            to: reverterContractAddress,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0x0323d234',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          failingResultCall.from = accounts[0].address;
+          failingResultCall.input = '0x0323d234';
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'calls', 'gasUsed'],
+            [],
+            failingResultCall,
+          );
+        });
+
+        //onlyTopCall:true
+        it('should be able to debug a successful CREATE transaction of type Legacy with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionTypeLegacy,
+            chainId: Number(CHAIN_ID),
+            data: bytecode,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          defaultResponseFields.from = accounts[0].address;
+          defaultResponseFields.input = bytecode;
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'calls', 'gasUsed'],
+            [],
+            defaultResponseFields,
+          );
+        });
+
+        it('should be able to debug a successful CALL transaction of type Legacy with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionTypeLegacy,
+            from: accounts[0].address,
+            to: estimateGasContractAddress.address,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0xc648049d0000000000000000000000000000000000000000000000000000000000000001',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          successResultCall.input = '0xc648049d0000000000000000000000000000000000000000000000000000000000000001';
+          successResultCall.from = accounts[0].address;
+
+          Assertions.validateResultDebugValues(resultDebug, ['to', 'output', 'gasUsed'], [], successResultCall);
+        });
+
+        it('should be able to debug a failing CREATE transaction of type Legacy with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionTypeLegacy,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            chainId: Number(CHAIN_ID),
+            from: accounts[0].address,
+            gasPrice: await relay.gasPrice(),
+            data: '0x01121212',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          failingResultCreate.from = accounts[0].address;
+          failingResultCreate.input = '0x01121212';
+
+          Assertions.validateResultDebugValues(resultDebug, ['to', 'output', 'gasUsed'], [], failingResultCreate);
+        });
+
+        it('should be able to debug a failing CALL transaction of type Legacy with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionTypeLegacy,
+            from: accounts[0].address,
+            to: reverterContractAddress,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0x0323d234',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          failingResultCall.from = accounts[0].address;
+          failingResultCall.input = '0x0323d234';
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'calls', 'gasUsed'],
+            [],
+            failingResultCall,
+          );
+        });
+      });
+
+      describe('Test transaction of type 1', async function () {
+        //onlyTopCall:false
+        it('should be able to debug a successful CREATE transaction of type 2930 with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionType2930,
+            chainId: Number(CHAIN_ID),
+            data: bytecode,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          successResultCreateWithDepth.from = accounts[0].address;
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'input', 'calls', 'gas', 'gasUsed'],
+            ['from', 'to', 'input', 'output', 'gas', 'gasUsed'],
+            successResultCreateWithDepth,
+          );
+          expect(resultDebug.calls).to.have.lengthOf(1);
+        });
+
+        //onlyTopCall:false
+        it('should be able to debug a successful CALL transaction of type 2930 with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionType2930,
+            from: accounts[0].address,
+            to: estimateGasContractAddress.address,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0xc648049d0000000000000000000000000000000000000000000000000000000000000001',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          defaultResponseFields.type = 'CALL';
+          defaultResponseFields.input = '0xc648049d0000000000000000000000000000000000000000000000000000000000000001';
+          defaultResponseFields.from = accounts[0].address;
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'calls', 'gasUsed'],
+            [],
+            defaultResponseFields,
+          );
+        });
+
+        it('should be able to debug a failing CREATE transaction of type 2930 with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionType2930,
+            nonce: await relay.getAccountNonce(accounts[2].address),
+            chainId: Number(CHAIN_ID),
+            from: accounts[2].address,
+            gasPrice: await relay.gasPrice(),
+            data: '0x01121212',
+          };
+
+          const signedTransaction = await accounts[2].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          failingResultCreate.from = accounts[2].address;
+          failingResultCreate.input = '0x01121212';
+
+          Assertions.validateResultDebugValues(resultDebug, ['to', 'output', 'gasUsed'], [], failingResultCreate);
+        });
+
+        it('should be able to debug a failing CALL transaction of type 2930 with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionType2930,
+            from: accounts[0].address,
+            to: reverterContractAddress,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0x0323d234',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          failingResultCall.from = accounts[0].address;
+          failingResultCall.input = '0x0323d234';
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'calls', 'gasUsed'],
+            [],
+            failingResultCall,
+          );
+        });
+
+        //onlyTopCall:true
+        it('should be able to debug a successful CREATE transaction of type 2930 with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionType2930,
+            chainId: Number(CHAIN_ID),
+            data: bytecode,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          defaultResponseFields.from = accounts[0].address;
+          defaultResponseFields.input = bytecode;
+          defaultResponseFields.type = 'CREATE';
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'input', 'calls', 'gasUsed'],
+            [],
+            defaultResponseFields,
+          );
+        });
+
+        it('should be able to debug a successful CALL transaction of type 2930 with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionType2930,
+            from: accounts[0].address,
+            to: estimateGasContractAddress.address,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0xc648049d0000000000000000000000000000000000000000000000000000000000000001',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          successResultCall.input = '0xc648049d0000000000000000000000000000000000000000000000000000000000000001';
+          successResultCall.from = accounts[0].address;
+
+          Assertions.validateResultDebugValues(resultDebug, ['to', 'output', 'gasUsed'], [], successResultCall);
+        });
+
+        it('should be able to debug a failing CREATE transaction of type 2930 with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionType2930,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            chainId: Number(CHAIN_ID),
+            from: accounts[0].address,
+            gasPrice: await relay.gasPrice(),
+            data: '0x01121212',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          failingResultCreate.from = accounts[0].address;
+          failingResultCreate.input = '0x01121212';
+
+          Assertions.validateResultDebugValues(resultDebug, ['to', 'output', 'gasUsed'], [], failingResultCreate);
+        });
+
+        it('should be able to debug a failing CALL transaction of type 2930 with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionType2930,
+            from: accounts[1].address,
+            to: reverterContractAddress,
+            nonce: await relay.getAccountNonce(accounts[1].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0x0323d234',
+          };
+
+          const signedTransaction = await accounts[1].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          failingResultCall.from = accounts[1].address;
+          failingResultCall.input = '0x0323d234';
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'calls', 'gasUsed'],
+            [],
+            failingResultCall,
+          );
+        });
+      });
+
+      describe('Test transactions of type: 2', async function () {
+        //onlyTopCall:false
+        it('should be able to debug a successful CREATE transaction of type 1559 with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionType2,
+            chainId: Number(CHAIN_ID),
+            data: bytecode,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          successResultCreateWithDepth.from = accounts[0].address;
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'input', 'calls', 'gas', 'gasUsed'],
+            ['from', 'to', 'input', 'output', 'gas', 'gasUsed'],
+            successResultCreateWithDepth,
+          );
+          expect(resultDebug.calls).to.have.lengthOf(1);
+        });
+
+        it('should be able to debug a successful CALL transaction of type 1559 with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionType2,
+            to: estimateGasContractAddress.address,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0xc648049d0000000000000000000000000000000000000000000000000000000000000001',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+          defaultResponseFields.type = 'CALL';
+          defaultResponseFields.input = '0xc648049d0000000000000000000000000000000000000000000000000000000000000001';
+          defaultResponseFields.from = accounts[0].address;
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'calls', 'gas', 'gasUsed'],
+            [],
+            defaultResponseFields,
+          );
+        });
+
+        it('@release should be able to debug a failing CREATE transaction of type 1559 with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionType2,
+            nonce: await relay.getAccountNonce(accounts[2].address),
+            chainId: CHAIN_ID,
+            from: accounts[2].address,
+            gasPrice: await relay.gasPrice(),
+            data: '0x01121212',
+          };
+
+          const signedTransaction = await accounts[2].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          failingResultCreate.from = accounts[2].address;
+          failingResultCreate.input = '0x01121212';
+
+          Assertions.validateResultDebugValues(resultDebug, ['to', 'output', 'gasUsed'], [], failingResultCreate);
+        });
+
+        it('@release should be able to debug a failing CALL transaction of type 1559 with call depth and onlyTopCall false', async function () {
+          const transaction = {
+            ...transactionType2,
+            to: reverterContractAddress,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0x0323d234',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigFalse },
+          ]);
+
+          failingResultCall.from = accounts[0].address;
+          failingResultCall.input = '0x0323d234';
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'calls', 'gasUsed'],
+            [],
+            failingResultCall,
+          );
+        });
+
+        //onlyTopCall:true
+        it('@release should be able to debug a successful CREATE transaction of type 1559 with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionType2,
+            chainId: CHAIN_ID,
+            data: bytecode,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          defaultResponseFields.from = accounts[0].address;
+          defaultResponseFields.input = bytecode;
+          defaultResponseFields.type = 'CREATE';
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'input', 'calls', 'gasUsed'],
+            [],
+            defaultResponseFields,
+          );
+        });
+
+        it('@release should be able to debug a successful CALL transaction of type 1559 with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionType2,
+            to: estimateGasContractAddress.address,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0xc648049d0000000000000000000000000000000000000000000000000000000000000001',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          successResultCall.input = '0xc648049d0000000000000000000000000000000000000000000000000000000000000001';
+          successResultCall.from = accounts[0].address;
+
+          Assertions.validateResultDebugValues(resultDebug, ['to', 'output', 'gasUsed'], [], successResultCall);
+        });
+
+        it('should be able to debug a failing CREATE transaction of type 1559 with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionType2,
+            nonce: await relay.getAccountNonce(accounts[0].address),
+            chainId: Number(CHAIN_ID),
+            gasPrice: await relay.gasPrice(),
+            data: '0x01121212',
+          };
+
+          const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          failingResultCreate.from = accounts[0].address;
+          failingResultCreate.input = '0x01121212';
+
+          Assertions.validateResultDebugValues(resultDebug, ['to', 'output', 'gasUsed'], [], failingResultCreate);
+        });
+
+        it('should be able to debug a failing CALL transaction of type 1559 with call depth and onlyTopCall true', async function () {
+          const transaction = {
+            ...transactionType2,
+            from: accounts[1].address,
+            to: reverterContractAddress,
+            nonce: await relay.getAccountNonce(accounts[1].address),
+            gasPrice: await relay.gasPrice(),
+            data: '0x0323d234',
+          };
+
+          const signedTransaction = await accounts[1].wallet.signTransaction(transaction);
+          const transactionHash = await relay.sendRawTransaction(signedTransaction);
+          await relay.pollForValidTransactionReceipt(transactionHash);
+
+          const resultDebug = await relay.call(RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION, [
+            transactionHash,
+            { tracer: callTracer, tracerConfig: tracerConfigTrue },
+          ]);
+
+          failingResultCall.from = accounts[1].address;
+          failingResultCall.input = '0x0323d234';
+
+          Assertions.validateResultDebugValues(
+            resultDebug,
+            ['to', 'output', 'calls', 'gasUsed'],
+            [],
+            failingResultCall,
+          );
+        });
+      });
+    });
+
+    describe('Negative scenarios', async function () {
+      it('should return 400 error for non-existing transaction hash', async function () {
+        const nonExistentTransactionHash = '0xb8a433b014684558d4154c73de3ed360bd5867725239938c2143acb7a76bca82';
+        const expectedError = predefined.RESOURCE_NOT_FOUND(
+          `Failed to retrieve contract results for transaction ${nonExistentTransactionHash}`,
+        );
+        const args = [
+          RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION,
+          [nonExistentTransactionHash, { tracer: callTracer, tracerConfig: tracerConfigTrue }],
+          requestId,
+        ];
+
+        await Assertions.assertPredefinedRpcError(expectedError, relay.call, false, relay, args);
+      });
+
+      it('should fail to debug a transaction with invalid onlyTopCall value type', async function () {
+        const transaction = {
+          ...transactionTypeLegacy,
+          chainId: Number(CHAIN_ID),
+          data: bytecode,
+          nonce: await relay.getAccountNonce(accounts[0].address),
+          gasPrice: await relay.gasPrice(),
+        };
+
+        const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+        const transactionHash = await relay.sendRawTransaction(signedTransaction);
+        await relay.pollForValidTransactionReceipt(transactionHash);
+
+        const expectedError = predefined.INVALID_PARAMETER(
+          "'tracerConfig' for TracerConfigWrapper",
+          `${TYPES.tracerConfig.error}, value: ${JSON.stringify(tracerConfigInvalid)}`,
+        );
+        const args = [
+          RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION,
+          [transactionHash, { tracer: callTracer, tracerConfig: tracerConfigInvalid }],
+          requestId,
+        ];
+
+        await Assertions.assertPredefinedRpcError(expectedError, relay.call, false, relay, args);
+      });
+
+      it('should fail to debug a transaction with invalid tracer type', async function () {
+        const transaction = {
+          ...transactionTypeLegacy,
+          chainId: Number(CHAIN_ID),
+          data: bytecode,
+          nonce: await relay.getAccountNonce(accounts[0].address),
+          gasPrice: await relay.gasPrice(),
+        };
+
+        const signedTransaction = await accounts[0].wallet.signTransaction(transaction);
+        const transactionHash = await relay.sendRawTransaction(signedTransaction);
+        await relay.pollForValidTransactionReceipt(transactionHash);
+        const expectedError = predefined.INVALID_PARAMETER(
+          "'tracer' for TracerConfigWrapper",
+          `${TYPES.tracerType.error}, value: invalidTracer`,
+        );
+        const args = [
+          RelayCalls.ETH_ENDPOINTS.DEBUG_TRACE_TRANSACTION,
+          [transactionHash, { tracer: 'invalidTracer', tracerConfig: tracerConfigTrue }],
+          requestId,
+        ];
+
+        await Assertions.assertPredefinedRpcError(expectedError, relay.call, false, relay, args);
+      });
+    });
+  });
+
+  describe('Batch Request Test Suite BATCH_REQUESTS_ENABLED = true', async function () {
+    overrideEnvsInMochaDescribe({ BATCH_REQUESTS_ENABLED: true });
+
+    it('@release Should return errors for blacklisted methods', async function () {
+      const disallowedMethods = ConfigService.get('BATCH_REQUESTS_DISALLOWED_METHODS');
+      const payload: any[] = [];
+      for (let index = 0; index < disallowedMethods.length; index++) {
+        payload.push({
+          id: index,
+          method: disallowedMethods[index],
+          params: [],
+        });
+      }
+
+      const res = await relay.callBatch(payload);
+      expect(res.length).to.equal(disallowedMethods.length);
+      for (let index = 0; index < disallowedMethods.length; index++) {
+        expect(res[index]).to.haveOwnProperty('error');
+        expect(res[index].id).to.equal(index);
+        expect(res[index].error.code).to.equal(-32007);
+        expect(res[index].error.message).to.match(
+          requestIdRegex(`Method ${disallowedMethods[index]} is not permitted as part of batch requests`),
+        );
+      }
+    });
+
+    it('Should return a batch of requests', async function () {
+      const testAccount = await Utils.createAliasAccount(mirrorNode, accounts[0]);
+
+      {
+        const payload = [
+          {
+            id: 1,
+            method: RelayCall.ETH_ENDPOINTS.ETH_CHAIN_ID,
+            params: [],
+          },
+          {
+            id: 2,
+            method: RelayCalls.ETH_ENDPOINTS.ETH_GET_TRANSACTION_COUNT,
+            params: [testAccount.address, 'latest'],
+          },
+          {
+            id: 3,
+            method: RelayCall.ETH_ENDPOINTS.ETH_GAS_PRICE,
+            params: [],
+          },
+        ];
+
+        const res = await relay.callBatch(payload);
+        expect(res).to.have.length(payload.length);
+        expect(res.filter((r) => r.id === 1)[0].result).to.be.equal(CHAIN_ID);
+        expect(res.filter((r) => r.id === 2)[0].result).to.be.equal('0x0');
+        expect(res.filter((r) => r.id === 3)[0].result).to.be.equal('0x' + Assertions.defaultGasPrice.toString(16));
+      }
+
+      let transactionHash: string;
+      {
+        const deployerContract = await Utils.deployContract(
+          DeployerContractJson.abi,
+          DeployerContractJson.bytecode,
+          testAccount.wallet,
+        );
+        const deployContractAddress = deployerContract.target;
+
+        const defaultGasPrice = numberTo0x(Assertions.defaultGasPrice);
+        const defaultGasLimit = numberTo0x(3_000_000);
+        const defaultTransaction = {
+          value: ONE_TINYBAR,
+          chainId: Number(CHAIN_ID),
+          maxPriorityFeePerGas: defaultGasPrice,
+          maxFeePerGas: defaultGasPrice,
+          gasLimit: defaultGasLimit,
+          type: 2,
+        };
+
+        const account = accounts[3].wallet;
+
+        const gasPrice = await relay.gasPrice();
+        const signedTx = await account.signTransaction({
+          ...defaultTransaction,
+          to: deployContractAddress,
+          nonce: await relay.getAccountNonce(account.address),
+          maxPriorityFeePerGas: gasPrice,
+          maxFeePerGas: gasPrice,
+        });
+        transactionHash = await relay.sendRawTransaction(signedTx);
+        await relay.pollForValidTransactionReceipt(transactionHash);
+
+        const res = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_GET_TRANSACTION_COUNT, [account.address, 'latest']);
+        expect(res).to.be.equal('0x1');
+      }
+
+      {
+        const payload = [
+          {
+            id: 2,
+            method: RelayCalls.ETH_ENDPOINTS.ETH_GET_TRANSACTION_COUNT,
+            params: [testAccount.address, 'latest'],
+          },
+          {
+            id: 3,
+            method: RelayCalls.ETH_ENDPOINTS.ETH_GET_TRANSACTION_RECEIPT,
+            params: [transactionHash],
+          },
+        ];
+
+        const res = await relay.callBatch(payload);
+        expect(res).to.have.length(payload.length);
+        expect(res.filter((r) => r.id === 2)[0].result).to.be.equal('0x1');
+        expect(res.filter((r) => r.id === 3)[0].result.transactionHash).to.be.equal(transactionHash);
+      }
+    });
+  });
+
+  describe('Validate length of the rpc parameters array', async function () {
+    const testClient = Axios.create({
+      baseURL: 'http://localhost:' + ConfigService.get('E2E_SERVER_PORT'),
+      responseType: 'json' as const,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      method: 'POST',
+      timeout: 30 * 1000,
+    });
+
+    const generateTest = (method, params) => {
+      it(method, async () => {
+        try {
+          await testClient.post('/', {
+            id: '2',
+            jsonrpc: '2.0',
+            method,
+            params,
+          });
+
+          Assertions.expectedError();
+        } catch (e: any) {
+          const res = e.response;
+          expect(res.status).to.equal(400);
+          Assertions.jsonRpcError(res.data.error, predefined.INVALID_PARAMETERS);
+        }
+      });
+    };
+
+    const TEST_SUITES = {
+      eth_getBalance: ['0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266', '0x140d78a', null],
+      eth_getCode: ['0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266', '0x140d78a', null],
+      eth_getBlockByHash: ['0x4cc9a77780cf0e6d0dc75373bf00e3437db450ede45cb51b5da936fb46342c99', false, null],
+      eth_getBlockByNumber: ['0x4cc9a7', false, null],
+      eth_getBlockTransactionCountByHash: ['0x4cc9a77780cf0e6d0dc75373bf00e3437db450ede45cb51b5da936fb46342c99', null],
+      eth_getBlockTransactionCountByNumber: ['0x4cc9a779', null],
+      eth_getTransactionByBlockHashAndIndex: [
+        '0x4cc9a77780cf0e6d0dc75373bf00e3437db450ede45cb51b5da936fb46342c99',
+        '0x1',
+        null,
+      ],
+      eth_getTransactionByBlockNumberAndIndex: ['0x4cc9a77', '0x1', null],
+      eth_getTransactionCount: ['0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266', '0x13455', null],
+      eth_sendRawTransaction: [
+        '0xf86a018203e882520894f17f52151ebef6c7334fad080c5704d77216b732896c6b935b8bbd400000801ba093129415f03b4794fd1512e79ee7f097e4271f66721020f8407aac92179893a5a0451b875d89721ec98be55201092980b0a87bb1c48507fccb86da713596b2a09e',
+        null,
+      ],
+      eth_call: [
+        {
+          to: '0x6b175474e89094c44da98b954eedeac495271d0f',
+          data: '0x70a082310000000000000000000000006E0d01A76C3Cf4288372a29124A26D4353EE51BE',
+        },
+        'latest',
+        {},
+        null,
+      ],
+      eth_getTransactionByHash: ['0x4cc9a77780cf0e6d0dc75373bf00e3437db450ede45cb51b5da936fb46342c99', null],
+      eth_getTransactionReceipt: ['0x4cc9a77780cf0e6d0dc75373bf00e3437db450ede45cb51b5da936fb46342c99', null],
+      eth_getLogs: [
+        {
+          address: '0xdAC17F958D2ee523a2206206994597C13D831ec7',
+        },
+        null,
+      ],
+      eth_getBlockReceipts: ['0x5661236', null],
+      eth_newFilter: [
+        {
+          address: '0xdAC17F958D2ee523a2206206994597C13D831ec7',
+        },
+        null,
+      ],
+      eth_getFilterLogs: ['0xdf2a59ba81f4f052230c9992443cb801', null],
+      eth_getFilterChanges: ['0xdf2a59ba81f4f052230c9992443cb801', null],
+      eth_uninstallFilter: ['0xdf2a59ba81f4f052230c9992443cb801', null],
+    };
+
+    for (const [method, params] of Object.entries(TEST_SUITES)) {
+      generateTest(method, params);
+    }
+  });
+
+  it('should return balance for eth_getBalance called with a block number within the last 15 minutes', async function () {
+    const blocksRes = await mirrorNode.get('/blocks?limit=1&order=desc');
+    const latestBlock = blocksRes.blocks[0];
+
+    // 5 blocks back: blockDiff=5 > latestBlockTolerance(1), so delta path is taken.
+    // At ~2s/block this is ~10s old, well within the 900s BALANCES_UPDATE_INTERVAL.
+    const targetBlockNumber = latestBlock.number - 5;
+
+    const balance = await relay.call(RelayCalls.ETH_ENDPOINTS.ETH_GET_BALANCE, [
+      accounts[0].address,
+      numberTo0x(targetBlockNumber),
+    ]);
+
+    expect(balance).to.not.be.null;
+    expect(balance).to.match(/^0x[0-9a-f]+$/i);
+  });
+});

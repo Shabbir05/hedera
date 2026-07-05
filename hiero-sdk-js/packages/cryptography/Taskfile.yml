@@ -1,0 +1,117 @@
+version: "3"
+
+silent: false
+
+tasks:
+    default:
+        deps:
+            - build
+
+    docs:
+        cmds:
+            - npx typedoc
+              --excludeInternal
+              --excludePrivate
+              --excludeProtected
+              --out docs
+              --validation.invalidLink
+              --entryPoints src/index.js src/browser.js src/native.js
+
+    install:
+        cmds:
+            - pnpm i
+
+    build:
+        deps:
+            - install
+        cmds:
+            - task: format
+            - task: lint
+            - npx babel src -d lib --out-file-extension .cjs
+
+    build:dev:
+        desc: "Build and globally link @hiero-ledger/cryptography for local dev"
+        deps:
+            - build
+        cmds:
+            - pnpm link --global --dir . --package @hiero-ledger/cryptography
+
+    clean:
+        cmds:
+            - |
+                pnpm list --global --depth 0 2>/dev/null | grep -q "@hiero-ledger/cryptography" && pnpm remove --global @hiero-ledger/cryptography 2>/dev/null || true
+            - rm -rf node_modules
+
+    format:
+        cmds:
+            - npx prettier src "test/unit/*.js" "*.json" "src/*.js" --write
+
+    lint:
+        deps:
+            - "lint:types"
+            - "lint:dpdm"
+            - "lint:format"
+            - "lint:js"
+
+    "lint:types":
+        cmds:
+            - npx tsc
+
+    "lint:dpdm":
+        cmds:
+            - npx dpdm src/index.js --circular true --tree false --warning false
+
+    "lint:format":
+        cmds:
+            - npx prettier src "test/unit/*.js" "*.json" "src/*.js" --check
+
+    "lint:js":
+        cmds:
+            - npx eslint --config eslint.config.cjs --fix "src/**/*.js" "test/unit/**/*.js"
+
+    "test:release":
+        cmds:
+            - task: test:unit
+
+    test:
+        deps:
+            - "test:unit"
+
+    "test:unit":
+        deps:
+            - "test:unit:node"
+            - "test:unit:browser"
+
+    "test:unit:node":
+        cmds:
+            - npx vitest --config=test/vitest-node.config.ts
+    "test:unit:browser":
+        cmds:
+            - npx vitest --config=test/vitest-browser.config.ts
+    "test:unit:node:codecov":
+        cmds:
+            - npx vitest --coverage --config=test/vitest-node.config.ts
+    "test:unit:browser:codecov":
+        cmds:
+            - npx vitest --coverage --config=test/vitest-browser.config.ts
+    "test:unit:codecov":
+        deps:
+            - test:unit:node:codecov
+            - test:unit:browser:codecov
+
+    update:
+        cmds:
+            - task: build
+
+    pack:
+        preconditions:
+            - '! grep ''".*": "link:.*"'' package.json'
+        deps:
+            - "build"
+        cmds:
+            - pnpm pack --out {{.CLI_ARGS}}
+            - ls -lh {{.CLI_ARGS}}
+
+    publish:
+        cmds:
+            - npm publish {{.TARBALL}} {{.CLI_ARGS}}

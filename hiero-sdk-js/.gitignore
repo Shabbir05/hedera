@@ -1,0 +1,31 @@
+# editor files
+.idea/
+
+# npm dependencies
+node_modules/
+
+# built files
+# we currently run babel over the JavaScript before shipping
+# this enables us to easily support older versions of Node
+lib/
+dist/
+test/lib/
+**/test-results/
+
+# generated documentation
+docs/
+
+# local environment (for examples and Solo)
+.env
+.env.backup
+account_create_output_ecdsa.txt
+
+# instabul (code coverage)
+.nyc_output/
+.coverage/
+coverage/
+
+examples/address-book.proto.bin
+
+#ds store
+.DS_Store

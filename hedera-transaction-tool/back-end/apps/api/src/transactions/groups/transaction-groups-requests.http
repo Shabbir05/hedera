@@ -1,0 +1,31 @@
+### Create a transaction group
+POST http://localhost:3001/transaction-groups
+content-type: application/json
+
+{
+  "description": "Create Account",
+  "atomic": true,
+  "groupItems": [
+    {
+      "seq": 0,
+      "transaction": {
+        "name": "Create Account",
+        "type": "ACCOUNT CREATE",
+        "transactionId": "0.0.2673708@1769846400.000000000",
+        "description": "Create Account",
+        "body": "0a7f2a7d0a790a170a080880edf6cb06100012090800100018ac98a30118001206080010001803188084af5f2202087832005a4b0a221220d3ef6b5fcf45025d011c18bea660cc0add0d35d4f6c9d4a24e70c4ceba49224b1080d0dbc3f40230ffffffffffffffff7f38ffffffffffffffff7f40004a050880ceda038801001200",
+        "status": "WAITING FOR SIGNATURES",
+        "signature": "8dc8820f28e6f55322666453398f40f21dc788d680be8d6c61c0ee9cedbbe7359d8cb318c8955b4a6cfb763cda5bfa2d57dcede0b3903e68c865d36a347d5801",
+        "validStart": "2026-01-31T08:00:00.000Z",
+        "creatorKeyId": 2,
+        "network": "testnet"
+      }
+    }
+  ]
+}
+
+### Get a transaction group
+GET http://localhost:3001/transaction-groups/45
+
+### Delete a transaction group
+DELETE http://localhost:3000/transaction-groups/13

@@ -1,0 +1,24 @@
+# generated files
+build/
+bin/
+
+# gradle cache
+.gradle/
+
+# project files
+.idea/
+*.classpath
+.settings/
+.project
+.vscode/
+
+# local environment
+.env
+examples/.env
+gradle.properties
+.DS_Store
+/examples/address-book.proto.bin
+local.properties
+
+.dccache
+snyk-test.json

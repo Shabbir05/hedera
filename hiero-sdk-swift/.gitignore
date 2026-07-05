@@ -1,0 +1,5 @@
+.build/
+.vscode
+.env
+.idea
+.DS_STORE

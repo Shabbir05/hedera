@@ -1,0 +1,20 @@
+            case UNRECOGNIZED ->
+                // NOTE: Protobuf deserialization will not give us the code on the wire
+                throw new IllegalArgumentException(
+                    "network returned unrecognized response code; your SDK may be out of date");
+        };
+    }
+
+    public static Status fromResponseCode(int reponseCode) {
+        return Status.valueOf(Objects.requireNonNull(ResponseCodeEnum.forNumber(reponseCode)));
+    }
+
+    public int toResponseCode() {
+        return code.getNumber();
+    }
+
+    @Override
+    public String toString() {
+        return code.name();
+    }
+}

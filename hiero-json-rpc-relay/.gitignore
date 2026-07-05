@@ -1,0 +1,12 @@
+node_modules
+dist
+tsconfig.tsbuildinfo
+.env
+.idea
+.vscode/
+.devcontainer/
+**/**/coverage/
+**/**/.nyc_output/
+.DS_Store
+test-results.*.xml
+.standalone

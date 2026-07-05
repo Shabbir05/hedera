@@ -1,0 +1,7 @@
+            default -> throw new IllegalStateException("(BUG) unhandled SubType (FeeDataType)");
+        };
+    }
+
+    @Override
+    public String toString() {
+        return switch (this) {

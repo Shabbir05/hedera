@@ -1,0 +1,17 @@
+{
+    "name": "integration_tests",
+    "version": "1.0.0",
+    "description": "",
+    "main": "index.js",
+    "scripts": {
+        "test": "mocha -r @babel/register -r chai/register-expect.js 'src/test.js'"
+    },
+    "author": "",
+    "license": "ISC",
+    "repository": "https://github.com/hiero-ledger/hiero-sdk-js",
+    "dependencies": {
+        "@hiero-ledger/sdk": "workspace:*",
+        "chai": "6.2.2",
+        "mocha": "11.7.5"
+    }
+}

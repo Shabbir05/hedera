@@ -1,0 +1,133 @@
+# This workflow has been disabled from the GH Actions Server side (gh CLI or Github UI).
+name: React Native
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - release/*
+      - build
+  pull_request:
+    branches:
+      - main
+      - develop
+      - release/*
+
+defaults:
+    run:
+        shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android
+    runs-on: macos-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout Code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: Setup Java
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: "zulu"
+          java-version: "8"
+
+      - name: Install Task
+        uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2.0.0
+        with:
+          version: 3.35.1
+
+      - name: Setup Node
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+
+      - name: Install PNPM
+        uses: step-security/action-setup@0ad50dc56a23060fa78b14cfcf0677c4e14b42bc # v5.0.0
+        with:
+          version: 9.15.5
+
+      - name: Build @hiero-ledger/sdk
+        run: task build
+
+      - name: Install detox
+        run: npm install -g detox-cli
+
+      - name: Install React Native example deps
+        run: pnpm install --filter react-native-example
+
+      - name: AVD
+        run: |
+          brew install android-platform-tools
+          pnpm install -g envinfo detox-cli && envinfo
+          echo yes | $ANDROID_HOME/tools/bin/sdkmanager --channel=0 --verbose "system-images;android-28;default;x86_64"
+          $ANDROID_HOME/tools/bin/avdmanager --verbose create avd --force --name "Nexus6P" --package "system-images;android-28;default;x86_64" --sdcard 200M --device 11
+          adb start-server
+
+      - name: Build
+        working-directory: examples/react-native-example
+        run: detox build --configuration android
+
+      - name: Test
+        working-directory: examples/react-native-example
+        run: detox test --configuration android
+
+  ios:
+    name: iOS
+    runs-on: macos-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout Code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: Setup Java
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: "zulu"
+          java-version: "8"
+
+      - name: Install Task
+        uses: arduino/setup-task@b91d5d2c96a56797b48ac1e0e89220bf64044611 # v2.0.0
+        with:
+          version: 3.7.0
+
+      - name: Setup Node
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+
+      - name: Install PNPM
+        uses: step-security/action-setup@0ad50dc56a23060fa78b14cfcf0677c4e14b42bc # v5.0.0
+        with:
+          version: 9.15.5
+
+      - name: Build @hiero-ledger/sdk
+        run: task build
+
+      - name: Install detox
+        run: npm install -g detox-cli
+
+      - name: Install React Native example deps
+        run: pnpm install --filter react-native-example
+
+      - name: Build
+        working-directory: examples/react-native-example
+        run: |
+          brew tap wix/brew
+          brew install applesimutils
+          detox build --configuration ios
+
+      - name: Test
+        working-directory: examples/react-native-example
+        run: detox test --configuration ios
